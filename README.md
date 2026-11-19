@@ -253,6 +253,13 @@ However, raw image data can be heavy, so ROS also comes with an [image transport
 - Specify the path to a valid `CycloneDDS` xml config in the `CycloneDDS URI` setting
 - Run the `roudi` server as a separate process on the same machine. `TempoROS` comes with a pre-build `roudi` (at `TempoROS/Source/ThirdParty/rclcpp/Binaries/Linux/iox-roudi`), but one from a pacakged ROS installation should also work. Note that you'll have to relax its compatibility check, with `iox-roudi -x minor`, as the one `TempoROS` linked against won't match a packaged ROS installation's exactly.
 
+### ROS Arguments
+Everything from `--ros-args` on in Unreal's command line is passed to `rclcpp::init`, so the usual [ROS arguments](https://docs.ros.org/en/rolling/How-To-Guides/Node-arguments.html) work, as they do when a launch file starts the simulator. For example, to remap a topic and set a parameter:
+```
+UnrealEditor MyProject.uproject --ros-args -r /from:=/to -p use_sim_time:=true
+```
+These are global arguments, so they apply to every `UTempoROSNode` in the process. Don't rename the node with `-r __node:=<name>` (which a launch file does when you give a `Node` a `name`): every node would get the same name.
+
 ## Packaging
 You can use `TempoROS` as part of a packaged game.
 

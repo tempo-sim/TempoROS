@@ -6,6 +6,9 @@
 #include "TempoROSEnvironment.h"
 #include "TempoROSSettings.h"
 
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+
 #if WITH_EDITOR
 #include "IHotReload.h"
 #endif
@@ -102,7 +105,37 @@ void FTempoROSModule::InitROS()
 		// engine is still running frames: the next node or publisher created against that dead context
 		// throws ("rcl node's context is invalid"), e.g. a TF broadcaster created during a map load. Unreal's
 		// handler requests a graceful exit instead, and ShutdownModule shuts rclcpp down at the right time.
-		rclcpp::init(0, nullptr, rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
+		//
+		// Everything from --ros-args on in Unreal's command line goes to rclcpp, so the usual ROS arguments
+		// work, e.g. remaps from a launch file: UnrealEditor ... --ros-args -r /from:=/to
+		// FParse::Token keeps a quoted argument whole (-p "name:=a b"), as Unreal quotes argv elements with
+		// spaces when it builds its command line. It returns false on an empty one (""), which is skipped, so
+		// loop to the end of the line rather than until it returns false.
+		TArray<FString> Tokens;
+		for (const TCHAR* CommandLine = FCommandLine::Get(); *CommandLine;)
+		{
+			FString Token;
+			if (FParse::Token(CommandLine, Token, false))
+			{
+				Tokens.Add(MoveTemp(Token));
+			}
+		}
+		std::vector<std::string> Args = { "TempoROS" };
+		const int32 ROSArgsIndex = Tokens.IndexOfByKey(TEXT("--ros-args"));
+		for (int32 Index = ROSArgsIndex; Index != INDEX_NONE && Index < Tokens.Num(); ++Index)
+		{
+			Args.push_back(TCHAR_TO_UTF8(*Tokens[Index]));
+		}
+		std::vector<const char*> Argv;
+		for (const std::string& Arg : Args)
+		{
+			Argv.push_back(Arg.c_str());
+		}
+		rclcpp::init(static_cast<int>(Argv.size()), Argv.data(), rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
+		if (Args.size() > 1)
+		{
+			UE_LOG(LogTempoROS, Display, TEXT("Initialized rclcpp with %d ROS arguments from the command line"), static_cast<int32>(Args.size() - 1));
+		}
 	}
 	catch (const std::exception& E)
 	{
