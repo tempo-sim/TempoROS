@@ -457,9 +457,8 @@ class ROSIDLGenerator:
 
     def run_rosidl(self, package_name: str, source_dir: Path, include_dir: Path,
                    module_gen_temp_dir: Path) -> bool:
-        """Run rosidl for each .msg/.srv file in source_dir. Returns True if any files were generated."""
+        """Run rosidl on the .msg/.srv files in source_dir. Returns True if there were any."""
         gentool = self.get_gentool()
-        has_rosidl_files = False
 
         # Find all .msg and .srv files
         idl_files = list(source_dir.rglob("*.msg")) + list(source_dir.rglob("*.srv"))
@@ -469,60 +468,69 @@ class ROSIDLGenerator:
         # Build environment for subprocess - inherit current env and add our paths
         env = os.environ.copy()
 
-        for idl_file in idl_files:
-            has_rosidl_files = True
-            relative_path = idl_file.relative_to(source_dir)
+        # Build the command using Unreal's Python with bundled packages, one call for the whole
+        # package: an interface that uses another of the same package (SpawnResult uses Result)
+        # needs that one's type description, which rosidl makes first only when it sees both.
+        # File by file, it depended on the order of the files on disk.
+        rosidl_args = [
+            "generate",
+            # Jazzy's C++ type supports include the C generator's "<name>__functions.h" for the
+            # three type-description entry points it now puts in rosidl_message_type_support_t
+            # (__get_type_hash / __get_type_description / __get_type_description_sources), which
+            # are defined in the C "<name>__description.c". Generating cpp alone leaves those
+            # includes dangling. Humble's type supports were self-contained, so cpp sufficed.
+            "--type", "c",
+            "--type", "cpp",
+            "--type-support", "cpp",
+            "--type-support", "introspection_cpp",
+            "--type-support", "fastrtps_cpp",
+            package_name,
+            *[f"{source_dir}:{idl_file.relative_to(source_dir)}" for idl_file in idl_files],
+            "-o", str(module_gen_temp_dir / package_name)
+        ]
 
-            # Build the command using Unreal's Python with bundled packages
-            cmd = [
-                str(self.python_executable),
-                gentool,
-                "generate",
-                # Jazzy's C++ type supports include the C generator's "<name>__functions.h" for the
-                # three type-description entry points it now puts in rosidl_message_type_support_t
-                # (__get_type_hash / __get_type_description / __get_type_description_sources), which
-                # are defined in the C "<name>__description.c". Generating cpp alone leaves those
-                # includes dangling. Humble's type supports were self-contained, so cpp sufficed.
-                "--type", "c",
-                "--type", "cpp",
-                "--type-support", "cpp",
-                "--type-support", "introspection_cpp",
-                "--type-support", "fastrtps_cpp",
-                package_name,
-                f"{source_dir}:{relative_path}",
-                "-o", str(module_gen_temp_dir / package_name)
-            ]
+        # Add include directories
+        for subdir in include_dir.iterdir():
+            if subdir.is_dir():
+                rosidl_args.extend(["-I", str(subdir.resolve())])
 
-            # Add include directories
-            for subdir in include_dir.iterdir():
-                if subdir.is_dir():
-                    cmd.extend(["-I", str(subdir.resolve())])
+        # Add the vendored ROS interface definitions. Jazzy's rosidl runs a type
+        # description/hash step (rosidl_generator_type_description) that must resolve every
+        # package an interface references, not just the ones we define. Every .srv depends on
+        # service_msgs/msg/ServiceEventInfo (service introspection), so without this the step
+        # dies with KeyError: 'service_msgs'. Humble had no such step, hence no such include.
+        #
+        # The include map is built by globbing **/*.idl under each -I path and taking each
+        # hit's grandparent as the package dir, so pointing at share/ picks up every vendored
+        # package (the .json type descriptions sit beside the .idl files).
+        share_dir = self.get_ament_prefix() / "share"
+        if share_dir.is_dir():
+            rosidl_args.extend(["-I", str(share_dir.resolve())])
 
-            # Add the vendored ROS interface definitions. Jazzy's rosidl runs a type
-            # description/hash step (rosidl_generator_type_description) that must resolve every
-            # package an interface references, not just the ones we define. Every .srv depends on
-            # service_msgs/msg/ServiceEventInfo (service introspection), so without this the step
-            # dies with KeyError: 'service_msgs'. Humble had no such step, hence no such include.
-            #
-            # The include map is built by globbing **/*.idl under each -I path and taking each
-            # hit's grandparent as the package dir, so pointing at share/ picks up every vendored
-            # package (the .json type descriptions sit beside the .idl files).
-            share_dir = self.get_ament_prefix() / "share"
-            if share_dir.is_dir():
-                cmd.extend(["-I", str(share_dir.resolve())])
+        # With every interface of the package on it, the command line can pass Windows' 32,767
+        # character limit (each is a full <source_dir>:<path>, and source_dir is a temp dir). rosidl
+        # can't read its arguments from a file, so a small driver does, then runs it as usual.
+        args_file = module_gen_temp_dir / "rosidl_args.json"
+        args_file.write_text(json.dumps(rosidl_args))
+        driver = ("import json, runpy, sys; "
+                  "gentool, args_file = sys.argv[1:]; "
+                  "sys.argv = [gentool] + json.loads(open(args_file).read()); "
+                  "runpy.run_path(gentool, run_name='__main__')")
+        cmd = [str(self.python_executable), "-c", driver, gentool, str(args_file)]
 
-            try:
-                subprocess.run(cmd, check=True, capture_output=True, text=True, env=env)
-            except subprocess.CalledProcessError as e:
-                print(f"Error running rosidl for {idl_file}:", file=sys.stderr)
-                print(f"Command: {' '.join(cmd)}", file=sys.stderr)
-                if e.stdout:
-                    print(f"stdout: {e.stdout}", file=sys.stderr)
-                if e.stderr:
-                    print(f"stderr: {e.stderr}", file=sys.stderr)
-                raise
+        try:
+            subprocess.run(cmd, check=True, capture_output=True, text=True, env=env)
+        except subprocess.CalledProcessError as e:
+            # rosidl's stderr names the interface that failed.
+            print(f"Error running rosidl for package {package_name}:", file=sys.stderr)
+            print(f"Command: {gentool} {' '.join(rosidl_args)}", file=sys.stderr)
+            if e.stdout:
+                print(f"stdout: {e.stdout}", file=sys.stderr)
+            if e.stderr:
+                print(f"stderr: {e.stderr}", file=sys.stderr)
+            raise
 
-        return has_rosidl_files
+        return True
 
     def copy_generated_files(self, module_gen_temp_dir: Path, module_path: Path,
                              package_name: str, module_name: str) -> Set[Path]:
