@@ -258,6 +258,8 @@ Everything from `--ros-args` on in Unreal's command line is passed to `rclcpp::i
 ```
 UnrealEditor MyProject.uproject --ros-args -r /from:=/to -p use_sim_time:=true
 ```
+As in any ROS program, the `--ros-args` section runs until `--` or the end of the command line, so put Unreal arguments before `--ros-args` or after a `--`. Anything in the section that isn't a ROS argument is ignored with a warning.
+
 These are global arguments, so they apply to every `UTempoROSNode` in the process. Don't rename the node with `-r __node:=<name>` (which a launch file does when you give a `Node` a `name`): every node would get the same name.
 
 ## Packaging
