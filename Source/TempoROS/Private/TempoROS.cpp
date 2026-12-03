@@ -39,8 +39,6 @@ namespace
 	std::vector<std::string> GetProcessArgs()
 	{
 		std::vector<std::string> Args;
-#include <algorithm>
-
 #if PLATFORM_WINDOWS
 		int Argc = 0;
 		if (LPWSTR* Argv = CommandLineToArgvW(GetCommandLineW(), &Argc))
@@ -121,10 +119,11 @@ namespace
 				}
 				Args = MoveTemp(KnownArgs);
 			}
-		}
-		if (rcl_arguments_fini(&Parsed) != RCL_RET_OK)
-		{
-			UE_LOG(LogTempoROS, Warning, TEXT("Failed to free parsed ROS arguments: %s"), UTF8_TO_TCHAR(rcl_get_error_string().str));
+			// Only a successful parse leaves anything to free: a failed one finalizes Parsed itself.
+			if (rcl_arguments_fini(&Parsed) != RCL_RET_OK)
+			{
+				UE_LOG(LogTempoROS, Warning, TEXT("Failed to free parsed ROS arguments: %s"), UTF8_TO_TCHAR(rcl_get_error_string().str));
+			}
 		}
 		// Clear any error the parse set, so it isn't reported later as part of an unrelated failure.
 		rcl_reset_error();
