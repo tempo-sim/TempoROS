@@ -720,9 +720,13 @@ volatile void* {package_name}_rosidl_typesupport_symbols[] = {{
         with open(temp_file, 'w', encoding='utf-8') as f:
             f.write(content)
 
-        dest_file = module_path / "Private" / package_name / f"{package_name}_force_export_rosidl_typesupport_symbols.cpp"
+        dest_file = self.get_force_export_file_path(module_path, package_name)
         self.replace_if_stale(temp_file, dest_file)
         return dest_file
+
+    @staticmethod
+    def get_force_export_file_path(module_path: Path, package_name: str) -> Path:
+        return module_path / "Private" / package_name / f"{package_name}_force_export_rosidl_typesupport_symbols.cpp"
 
     def generate_module_idl(self, module_name: str, module_path: Path, include_dir: Path, package_name: str):
         """Generate all IDL code for a module"""
@@ -739,14 +743,19 @@ volatile void* {package_name}_rosidl_typesupport_symbols[] = {{
         # Copy generated files
         refreshed_files = self.copy_generated_files(module_gen_temp_dir, module_path, package_name, module_name)
 
-        # Generate force export file (must be added to refreshed_files before removing stale files)
-        force_export_file = self.generate_force_export_file(module_path, package_name)
-        if force_export_file:
-            refreshed_files.add(force_export_file)
-
-        # Remove stale files
+        # Remove stale files before generating the force export file, which lists every typesupport
+        # header on disk: generated first, it kept including the headers of a removed or renamed
+        # interface, and the build failed on them until something invalidated the prebuild cache.
+        # The force export file itself is kept through the removal (it is rewritten below only if
+        # it changed, so an unchanged one isn't recompiled), and removed after if there is nothing
+        # left to export.
+        force_export_dest = self.get_force_export_file_path(module_path, package_name)
         self.remove_stale_files(module_path / "Public", package_name, refreshed_files)
-        self.remove_stale_files(module_path / "Private", package_name, refreshed_files)
+        self.remove_stale_files(module_path / "Private", package_name, refreshed_files | {force_export_dest})
+
+        if not self.generate_force_export_file(module_path, package_name) and force_export_dest.exists():
+            force_export_dest.unlink()
+            self._remove_empty_dirs(module_path / "Private" / package_name)
 
     def run(self):
         """Main execution flow"""
