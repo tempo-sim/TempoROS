@@ -472,9 +472,7 @@ class ROSIDLGenerator:
         # package: an interface that uses another of the same package (SpawnResult uses Result)
         # needs that one's type description, which rosidl makes first only when it sees both.
         # File by file, it depended on the order of the files on disk.
-        cmd = [
-            str(self.python_executable),
-            gentool,
+        rosidl_args = [
             "generate",
             # Jazzy's C++ type supports include the C generator's "<name>__functions.h" for the
             # three type-description entry points it now puts in rosidl_message_type_support_t
@@ -494,7 +492,7 @@ class ROSIDLGenerator:
         # Add include directories
         for subdir in include_dir.iterdir():
             if subdir.is_dir():
-                cmd.extend(["-I", str(subdir.resolve())])
+                rosidl_args.extend(["-I", str(subdir.resolve())])
 
         # Add the vendored ROS interface definitions. Jazzy's rosidl runs a type
         # description/hash step (rosidl_generator_type_description) that must resolve every
@@ -507,13 +505,25 @@ class ROSIDLGenerator:
         # package (the .json type descriptions sit beside the .idl files).
         share_dir = self.get_ament_prefix() / "share"
         if share_dir.is_dir():
-            cmd.extend(["-I", str(share_dir.resolve())])
+            rosidl_args.extend(["-I", str(share_dir.resolve())])
+
+        # With every interface of the package on it, the command line can pass Windows' 32,767
+        # character limit (each is a full <source_dir>:<path>, and source_dir is a temp dir). rosidl
+        # can't read its arguments from a file, so a small driver does, then runs it as usual.
+        args_file = module_gen_temp_dir / "rosidl_args.json"
+        args_file.write_text(json.dumps(rosidl_args))
+        driver = ("import json, runpy, sys; "
+                  "gentool, args_file = sys.argv[1:]; "
+                  "sys.argv = [gentool] + json.loads(open(args_file).read()); "
+                  "runpy.run_path(gentool, run_name='__main__')")
+        cmd = [str(self.python_executable), "-c", driver, gentool, str(args_file)]
 
         try:
             subprocess.run(cmd, check=True, capture_output=True, text=True, env=env)
         except subprocess.CalledProcessError as e:
-            print(f"Error running rosidl for {package_name}:", file=sys.stderr)
-            print(f"Command: {' '.join(cmd)}", file=sys.stderr)
+            # rosidl's stderr names the interface that failed.
+            print(f"Error running rosidl for package {package_name}:", file=sys.stderr)
+            print(f"Command: {gentool} {' '.join(rosidl_args)}", file=sys.stderr)
             if e.stdout:
                 print(f"stdout: {e.stdout}", file=sys.stderr)
             if e.stderr:
