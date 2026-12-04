@@ -613,17 +613,28 @@ class ROSIDLGenerator:
         return refreshed_files
 
     def remove_stale_files(self, dest_dir: Path, package_name: str, refreshed_files: Set[Path]):
-        """Remove generated files that were not refreshed this time"""
+        """Remove generated files that were not refreshed this time.
+
+        Only the package's msg/ and srv/ subdirectories are touched, since copy_generated_files puts
+        everything it generates there. The package directory shares the module's name (snake_case),
+        so it may also hold the module's own hand-written files, which must be left alone, as must
+        any .msg/.srv sources kept in the generated layout."""
         package_dir = dest_dir / package_name
-        if not package_dir.exists():
-            return
+        for generated_dir in (package_dir / "msg", package_dir / "srv"):
+            if not generated_dir.is_dir():
+                continue
 
-        for f in package_dir.rglob("*"):
-            if f.is_file() and f not in refreshed_files:
-                f.unlink()
+            for f in generated_dir.rglob("*"):
+                if f.is_file() and f.suffix not in (".msg", ".srv") and f not in refreshed_files:
+                    f.unlink()
 
-        # Remove empty directories
-        self._remove_empty_dirs(package_dir)
+            # Remove empty directories, including generated_dir itself
+            self._remove_empty_dirs(generated_dir)
+            if not any(generated_dir.iterdir()):
+                generated_dir.rmdir()
+
+        if package_dir.is_dir() and not any(package_dir.iterdir()):
+            package_dir.rmdir()
 
     @staticmethod
     def _remove_empty_dirs(directory: Path):
@@ -746,12 +757,12 @@ volatile void* {package_name}_rosidl_typesupport_symbols[] = {{
         # Remove stale files before generating the force export file, which lists every typesupport
         # header on disk: generated first, it kept including the headers of a removed or renamed
         # interface, and the build failed on them until something invalidated the prebuild cache.
-        # The force export file itself is kept through the removal (it is rewritten below only if
-        # it changed, so an unchanged one isn't recompiled), and removed after if there is nothing
-        # left to export.
+        # The force export file sits outside msg/ and srv/, so the removal doesn't touch it (it is
+        # rewritten below only if it changed, so an unchanged one isn't recompiled); it is removed
+        # after if there is nothing left to export.
         force_export_dest = self.get_force_export_file_path(module_path, package_name)
         self.remove_stale_files(module_path / "Public", package_name, refreshed_files)
-        self.remove_stale_files(module_path / "Private", package_name, refreshed_files | {force_export_dest})
+        self.remove_stale_files(module_path / "Private", package_name, refreshed_files)
 
         if not self.generate_force_export_file(module_path, package_name) and force_export_dest.exists():
             force_export_dest.unlink()
