@@ -34,7 +34,9 @@ class ROSIDLGenerator:
         self.src_temp_dir = None
         self.includes_temp_dir = None
         self.gen_temp_dir = None
+        self.interfaces_temp_dir = None
         self.module_info = {}
+        self.package_names = {}  # Module name -> ROS package name
         self.python_executable = None  # Path to Python executable for rosidl
 
         self.cache = PrebuildCache(self.plugin_root / ".tempo_prebuild_cache.json")
@@ -115,10 +117,12 @@ class ROSIDLGenerator:
         self.src_temp_dir = self.temp_dir / "Source"
         self.includes_temp_dir = self.temp_dir / "Includes"
         self.gen_temp_dir = self.temp_dir / "Generated"
+        self.interfaces_temp_dir = self.temp_dir / "Interfaces"
 
         self.src_temp_dir.mkdir()
         self.includes_temp_dir.mkdir()
         self.gen_temp_dir.mkdir()
+        self.interfaces_temp_dir.mkdir()
 
     def cleanup_temp_dirs(self):
         """Remove temporary directories"""
@@ -428,6 +432,69 @@ class ROSIDLGenerator:
 
             self.get_module_includes_public_only(dep, includes_dir, visited)
 
+    def order_modules_by_dependency(self) -> List[str]:
+        """Order the project modules so each comes after the project modules it depends on."""
+        ordered = []
+        visiting = set()
+        done = set()
+
+        def visit(module_name: str):
+            # A module already on the stack is a circular dependency, which Unreal allows. Nothing
+            # can come first then, so the cycle is broken here: an interface that references a
+            # package in the cycle generated after its own fails as it would without the ordering.
+            if module_name in done or module_name in visiting:
+                return
+            visiting.add(module_name)
+            module_data = self.module_info[module_name]
+            for dep in module_data.get("PublicDependencyModules", []) + module_data.get("PrivateDependencyModules", []):
+                dep = dep.strip().rstrip('\r')
+                if dep in self.module_info:
+                    visit(dep)
+            visiting.discard(module_name)
+            done.add(module_name)
+            ordered.append(module_name)
+
+        for module_name in self.module_info:
+            visit(module_name)
+        return ordered
+
+    def stage_package_interfaces(self, package_gen_dir: Path, package_name: str):
+        """
+        Stage a generated package's .idl files and .json type descriptions for the packages that
+        depend on it, in the <package_name>/msg|srv/ layout of an installed ROS package.
+
+        rosidl leaves the .idl files it translated from .msg/.srv under tmp/, and the .json type
+        descriptions beside the generated code; each generator (c, cpp) writes its own, identical
+        copies, so whichever is staged last wins without changing anything.
+        """
+        dest_dir = self.interfaces_temp_dir / package_name
+        for generated_file in package_gen_dir.rglob("*"):
+            if (generated_file.is_file() and generated_file.suffix in (".idl", ".json")
+                    and generated_file.parent.name in ("msg", "srv")):
+                dest_file = dest_dir / generated_file.parent.name / generated_file.name
+                dest_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(generated_file, dest_file)
+
+    def get_dependency_interface_dirs(self, module_name: str, include_dir: Path) -> List[Path]:
+        """
+        The staged interfaces (see stage_package_interfaces) of the project modules whose IDL files
+        get_module_includes made visible to this one.
+        """
+        package_name = self.package_names[module_name]
+        interface_dirs = []
+        for subdir in sorted(include_dir.iterdir()):
+            if not subdir.is_dir() or subdir.name == module_name:
+                continue
+            dep_package_name = self.package_names.get(subdir.name)
+            # A dependency that shares this module's package name would replace the package
+            # being generated in rosidl's lookup, so it is left out.
+            if not dep_package_name or dep_package_name == package_name:
+                continue
+            interface_dir = self.interfaces_temp_dir / dep_package_name
+            if interface_dir.is_dir():
+                interface_dirs.append(interface_dir)
+        return interface_dirs
+
     def get_ros_package_name(self, module_name: str, module_path: Path) -> str:
         """Get ROS package name, either from ros_info.json or derived from module name"""
         ros_info_file = module_path / "ros_info.json"
@@ -456,7 +523,7 @@ class ROSIDLGenerator:
                         shutil.rmtree(subdir)
 
     def run_rosidl(self, package_name: str, source_dir: Path, include_dir: Path,
-                   module_gen_temp_dir: Path) -> bool:
+                   dependency_interface_dirs: List[Path], module_gen_temp_dir: Path) -> bool:
         """Run rosidl on the .msg/.srv files in source_dir. Returns True if there were any."""
         gentool = self.get_gentool()
 
@@ -506,6 +573,13 @@ class ROSIDLGenerator:
         share_dir = self.get_ament_prefix() / "share"
         if share_dir.is_dir():
             rosidl_args.extend(["-I", str(share_dir.resolve())])
+
+        # The same step needs the packages of the project modules this one depends on, which the
+        # raw .msg/.srv include directories above don't provide: they hold no .idl files and are
+        # named after the Unreal module, not the package. Those packages were generated first and
+        # their .idl and .json files staged in the layout the step looks for.
+        for interface_dir in dependency_interface_dirs:
+            rosidl_args.extend(["-I", str(interface_dir.resolve())])
 
         # With every interface of the package on it, the command line can pass Windows' 32,767
         # character limit (each is a full <source_dir>:<path>, and source_dir is a temp dir). rosidl
@@ -735,10 +809,14 @@ volatile void* {package_name}_rosidl_typesupport_symbols[] = {{
         module_gen_temp_dir.mkdir(parents=True, exist_ok=True)
 
         # Run rosidl
-        has_rosidl_files = self.run_rosidl(package_name, source_dir, include_dir, module_gen_temp_dir)
+        dependency_interface_dirs = self.get_dependency_interface_dirs(module_name, include_dir)
+        has_rosidl_files = self.run_rosidl(package_name, source_dir, include_dir,
+                                           dependency_interface_dirs, module_gen_temp_dir)
 
         if not has_rosidl_files:
             return
+
+        self.stage_package_interfaces(module_gen_temp_dir / package_name, package_name)
 
         # Copy generated files
         refreshed_files = self.copy_generated_files(module_gen_temp_dir, module_path, package_name, module_name)
@@ -782,22 +860,7 @@ volatile void* {package_name}_rosidl_typesupport_symbols[] = {{
                 print("Warning: No C++ project modules found", file=sys.stderr)
                 return
 
-            # Copy all module IDL files to temp directory
-            for module_name, module_data in self.module_info.items():
-                module_path = Path(module_data["Directory"].strip('"').replace("\\", "/"))
-                self.copy_module_idl_files(module_name, module_path)
-
-            # Generate IDL code for each module
-            for module_name, module_data in self.module_info.items():
-                module_path = Path(module_data["Directory"].strip('"').replace("\\", "/"))
-                package_name = self.get_ros_package_name(module_name, module_path)
-
-                # Remove stale package directories
-                self.remove_stale_package_dirs(module_path, package_name)
-
-                module_includes_dir = self.includes_temp_dir / module_name
-                self.get_module_includes(module_name, module_includes_dir)
-                self.generate_module_idl(module_name, module_path, module_includes_dir, package_name)
+            self.generate_all_modules()
 
             # Update cache after successful generation
             output_files = self.collect_output_files()
@@ -806,6 +869,31 @@ volatile void* {package_name}_rosidl_typesupport_symbols[] = {{
 
         finally:
             self.cleanup_temp_dirs()
+
+    def generate_all_modules(self):
+        """Generate the IDL code of every module in self.module_info"""
+        module_paths = {
+            module_name: Path(module_data["Directory"].strip('"').replace("\\", "/"))
+            for module_name, module_data in self.module_info.items()
+        }
+
+        # Copy all module IDL files to temp directory
+        for module_name, module_path in module_paths.items():
+            self.copy_module_idl_files(module_name, module_path)
+            self.package_names[module_name] = self.get_ros_package_name(module_name, module_path)
+
+        # Generate IDL code for each module, dependencies first: an interface that uses a type from
+        # another module's package needs that package's type descriptions (see run_rosidl).
+        for module_name in self.order_modules_by_dependency():
+            module_path = module_paths[module_name]
+            package_name = self.package_names[module_name]
+
+            # Remove stale package directories
+            self.remove_stale_package_dirs(module_path, package_name)
+
+            module_includes_dir = self.includes_temp_dir / module_name
+            self.get_module_includes(module_name, module_includes_dir)
+            self.generate_module_idl(module_name, module_path, module_includes_dir, package_name)
 
 
 def main():
