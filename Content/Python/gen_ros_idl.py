@@ -125,14 +125,36 @@ class ROSIDLGenerator:
         if self.temp_dir and self.temp_dir.exists():
             shutil.rmtree(self.temp_dir)
 
-    def replace_if_stale(self, fresh: Path, possibly_stale: Path):
-        """Copy file only if it doesn't exist or differs from source"""
+    def replace_if_stale(self, fresh: Path, possibly_stale: Path, ignore_include_order: bool = False):
+        """
+        Copy file only if it doesn't exist or differs from source. With ignore_include_order, a file
+        that differs only in the order of lines within runs of consecutive #include lines is kept.
+        """
         if not possibly_stale.exists():
             possibly_stale.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(fresh, possibly_stale)
         else:
-            if not self._files_identical(fresh, possibly_stale):
-                shutil.copy2(fresh, possibly_stale)
+            if self._files_identical(fresh, possibly_stale):
+                return
+            if ignore_include_order and \
+                    self._include_order_normalized(fresh) == self._include_order_normalized(possibly_stale):
+                return
+            shutil.copy2(fresh, possibly_stale)
+
+    @staticmethod
+    def _include_order_normalized(path: Path) -> List[bytes]:
+        """The file's lines, with each run of consecutive #include lines sorted"""
+        normalized = []
+        include_run = []
+        for line in path.read_bytes().splitlines():
+            if line.lstrip().startswith(b"#include"):
+                include_run.append(line)
+                continue
+            normalized.extend(sorted(include_run))
+            include_run = []
+            normalized.append(line)
+        normalized.extend(sorted(include_run))
+        return normalized
 
     @staticmethod
     def _files_identical(file1: Path, file2: Path) -> bool:
@@ -607,7 +629,14 @@ class ROSIDLGenerator:
             else:
                 dest_file = private_dest_dir / package_name / relative_path
 
-            self.replace_if_stale(generated_file, dest_file)
+            # rosidl's C templates collect some #include lines in sets of strings, so they come out
+            # in a new order every run (string hashes are randomized per process). Rewriting a file
+            # for that alone recompiled it, and everything that includes it, though no interface had
+            # changed. Pinning PYTHONHASHSEED would make the order stable, but Unreal's bundled Python
+            # then crashes in rosidl far more often (access violations and heap corruption in
+            # python311.dll: about 1 run in 20 on TempoSample's interfaces with a fixed seed, against
+            # roughly 1 in 150 without).
+            self.replace_if_stale(generated_file, dest_file, ignore_include_order=True)
             refreshed_files.add(dest_file)
 
         return refreshed_files
