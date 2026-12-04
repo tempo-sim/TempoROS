@@ -443,17 +443,33 @@ class ROSIDLGenerator:
         return self.pascal_to_snake(module_name)
 
     def remove_stale_package_dirs(self, module_path: Path, package_name: str):
-        """Remove stale generated package directories (when user renamed the package)"""
+        """Remove the generated files of stale packages (when the user renamed the package).
+
+        Only the generated files go: a stale package's directory may still hold the module's own
+        hand-written files (its name defaulted to the module's), which must be left alone."""
+        other_dirs = set()
         for visibility in ["Public", "Private"]:
             visibility_dir = module_path / visibility
-            if not visibility_dir.exists():
-                continue
-            for subdir in visibility_dir.iterdir():
-                if subdir.is_dir() and subdir.name != package_name:
-                    # Check if this looks like a generated ROS package
-                    if (subdir / "msg" / "detail").exists() or (subdir / "srv" / "detail").exists():
-                        print(f"Removing stale generated ROS package: {subdir}")
-                        shutil.rmtree(subdir)
+            if visibility_dir.is_dir():
+                other_dirs.update(d.name for d in visibility_dir.iterdir() if d.is_dir() and d.name != package_name)
+
+        for stale_package_name in sorted(other_dirs):
+            if self.has_generated_package(module_path, stale_package_name):
+                print(f"Removing generated files of stale ROS package: {stale_package_name}")
+                self.remove_generated_package(module_path, stale_package_name)
+
+    def has_generated_package(self, module_path: Path, package_name: str) -> bool:
+        """Whether an earlier run generated code for the package in this module"""
+        if self.get_force_export_file_path(module_path, package_name).exists():
+            return True
+        return any((module_path / visibility / package_name / kind / "detail").is_dir()
+                   for visibility in ["Public", "Private"] for kind in ["msg", "srv"])
+
+    def remove_generated_package(self, module_path: Path, package_name: str):
+        """Remove every file generated for the package, keeping the module's own files"""
+        self.remove_force_export_file(module_path, package_name)
+        self.remove_stale_files(module_path / "Public", package_name, set())
+        self.remove_stale_files(module_path / "Private", package_name, set())
 
     def run_rosidl(self, package_name: str, source_dir: Path, include_dir: Path,
                    module_gen_temp_dir: Path) -> bool:
@@ -618,23 +634,34 @@ class ROSIDLGenerator:
         Only the package's msg/ and srv/ subdirectories are touched, since copy_generated_files puts
         everything it generates there. The package directory shares the module's name (snake_case),
         so it may also hold the module's own hand-written files, which must be left alone, as must
-        any .msg/.srv sources kept in the generated layout."""
+        any .msg/.srv sources kept in the generated layout. Any other file under msg/ or srv/ is
+        taken to be generated: those two directories are reserved for generated code."""
         package_dir = dest_dir / package_name
         for generated_dir in (package_dir / "msg", package_dir / "srv"):
             if not generated_dir.is_dir():
                 continue
 
-            for f in generated_dir.rglob("*"):
+            for f in list(generated_dir.rglob("*")):
                 if f.is_file() and f.suffix not in (".msg", ".srv") and f not in refreshed_files:
                     f.unlink()
 
             # Remove empty directories, including generated_dir itself
             self._remove_empty_dirs(generated_dir)
-            if not any(generated_dir.iterdir()):
-                generated_dir.rmdir()
+            self._remove_dir_if_empty(generated_dir)
 
-        if package_dir.is_dir() and not any(package_dir.iterdir()):
-            package_dir.rmdir()
+        self._remove_dir_if_empty(package_dir)
+
+    def remove_force_export_file(self, module_path: Path, package_name: str):
+        """Remove the package's force export file, and its directory if that leaves it empty"""
+        force_export_file = self.get_force_export_file_path(module_path, package_name)
+        if force_export_file.exists():
+            force_export_file.unlink()
+        self._remove_dir_if_empty(force_export_file.parent)
+
+    @staticmethod
+    def _remove_dir_if_empty(directory: Path):
+        if directory.is_dir() and not any(directory.iterdir()):
+            directory.rmdir()
 
     @staticmethod
     def _remove_empty_dirs(directory: Path):
@@ -749,6 +776,12 @@ volatile void* {package_name}_rosidl_typesupport_symbols[] = {{
         has_rosidl_files = self.run_rosidl(package_name, source_dir, include_dir, module_gen_temp_dir)
 
         if not has_rosidl_files:
+            # The module has no interfaces (any more): remove whatever an earlier run generated for
+            # them, which would otherwise keep compiling. Only if there is any, since a module that
+            # never had interfaces may well have a msg/ or srv/ directory of its own there.
+            if self.has_generated_package(module_path, package_name):
+                print(f"Removing generated files of ROS package with no interfaces: {package_name}")
+                self.remove_generated_package(module_path, package_name)
             return
 
         # Copy generated files
@@ -760,13 +793,11 @@ volatile void* {package_name}_rosidl_typesupport_symbols[] = {{
         # The force export file sits outside msg/ and srv/, so the removal doesn't touch it (it is
         # rewritten below only if it changed, so an unchanged one isn't recompiled); it is removed
         # after if there is nothing left to export.
-        force_export_dest = self.get_force_export_file_path(module_path, package_name)
         self.remove_stale_files(module_path / "Public", package_name, refreshed_files)
         self.remove_stale_files(module_path / "Private", package_name, refreshed_files)
 
-        if not self.generate_force_export_file(module_path, package_name) and force_export_dest.exists():
-            force_export_dest.unlink()
-            self._remove_empty_dirs(module_path / "Private" / package_name)
+        if not self.generate_force_export_file(module_path, package_name):
+            self.remove_force_export_file(module_path, package_name)
 
     def run(self):
         """Main execution flow"""
