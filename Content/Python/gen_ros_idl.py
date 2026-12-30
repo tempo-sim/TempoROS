@@ -432,24 +432,46 @@ class ROSIDLGenerator:
 
             self.get_module_includes_public_only(dep, includes_dir, visited)
 
+    def get_referenced_packages(self, idl_dir: Path) -> Set[str]:
+        """The packages whose types the .msg/.srv files in idl_dir use, as <package_name>/<Type>"""
+        packages = set()
+        for pattern in ["*.msg", "*.srv"]:
+            for idl_file in idl_dir.rglob(pattern):
+                for line in idl_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                    match = re.match(r'\s*(\w+)/\w+', line)
+                    if match:
+                        packages.add(match.group(1))
+        return packages
+
     def order_modules_by_dependency(self) -> List[str]:
-        """Order the project modules so each comes after the project modules it depends on."""
+        """
+        Order the project modules so each comes after the visible ones (see get_module_includes)
+        whose packages its interfaces use. Only those count, not every module dependency: Unreal
+        allows circular module dependencies, and one whose interfaces only refer to each other in
+        one direction still has an order that works.
+        """
+        dependencies = {}
+        for module_name in self.module_info:
+            include_dir = self.includes_temp_dir / module_name
+            referenced_packages = self.get_referenced_packages(include_dir / module_name)
+            referenced_packages.discard(self.package_names[module_name])
+            dependencies[module_name] = [
+                subdir.name for subdir in sorted(include_dir.iterdir())
+                if self.package_names.get(subdir.name) in referenced_packages]
+
         ordered = []
         visiting = set()
         done = set()
 
         def visit(module_name: str):
-            # A module already on the stack is a circular dependency, which Unreal allows. Nothing
-            # can come first then, so the cycle is broken here: an interface that references a
-            # package in the cycle generated after its own fails as it would without the ordering.
+            # A module already on the stack means packages that refer to each other. Nothing can
+            # come first then, so the cycle is broken here: an interface that references a package
+            # in the cycle generated after its own fails as it would without the ordering.
             if module_name in done or module_name in visiting:
                 return
             visiting.add(module_name)
-            module_data = self.module_info[module_name]
-            for dep in module_data.get("PublicDependencyModules", []) + module_data.get("PrivateDependencyModules", []):
-                dep = dep.strip().rstrip('\r')
-                if dep in self.module_info:
-                    visit(dep)
+            for dep in dependencies[module_name]:
+                visit(dep)
             visiting.discard(module_name)
             done.add(module_name)
             ordered.append(module_name)
@@ -613,6 +635,7 @@ class ROSIDLGenerator:
         public_dest_dir = module_path / "Public"
         module_src_temp_dir = self.src_temp_dir / module_name
         refreshed_files = set()
+        has_public_idl = any(f.suffix in (".msg", ".srv") for f in (module_src_temp_dir / "Public").rglob("*"))
 
         package_gen_dir = module_gen_temp_dir / package_name
         if not package_gen_dir.exists():
@@ -674,9 +697,15 @@ class ROSIDLGenerator:
 
             relative_path = Path(relative_str)
 
-            # If the original file was in Public, generated files go in Public
-            public_original = list((module_src_temp_dir / "Public").rglob(original_filename))
-            if public_original:
+            # If the original file was in Public, generated files go in Public. The visibility
+            # control headers belong to the whole package rather than to one interface, and every
+            # interface's headers include them, so they go in Public if any interface does: in
+            # Private, other modules couldn't compile code that uses this package's types.
+            if "__visibility_control." in filename:
+                is_public = has_public_idl
+            else:
+                is_public = any((module_src_temp_dir / "Public").rglob(original_filename))
+            if is_public:
                 dest_file = public_dest_dir / package_name / relative_path
             else:
                 dest_file = private_dest_dir / package_name / relative_path
@@ -882,6 +911,10 @@ volatile void* {package_name}_rosidl_typesupport_symbols[] = {{
             self.copy_module_idl_files(module_name, module_path)
             self.package_names[module_name] = self.get_ros_package_name(module_name, module_path)
 
+        # Gather the IDL files visible to each module
+        for module_name in module_paths:
+            self.get_module_includes(module_name, self.includes_temp_dir / module_name)
+
         # Generate IDL code for each module, dependencies first: an interface that uses a type from
         # another module's package needs that package's type descriptions (see run_rosidl).
         for module_name in self.order_modules_by_dependency():
@@ -891,9 +924,7 @@ volatile void* {package_name}_rosidl_typesupport_symbols[] = {{
             # Remove stale package directories
             self.remove_stale_package_dirs(module_path, package_name)
 
-            module_includes_dir = self.includes_temp_dir / module_name
-            self.get_module_includes(module_name, module_includes_dir)
-            self.generate_module_idl(module_name, module_path, module_includes_dir, package_name)
+            self.generate_module_idl(module_name, module_path, self.includes_temp_dir / module_name, package_name)
 
 
 def main():
