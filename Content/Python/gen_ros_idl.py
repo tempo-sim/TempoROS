@@ -462,8 +462,18 @@ class ROSIDLGenerator:
         """Whether an earlier run generated code for the package in this module"""
         if self.get_force_export_file_path(module_path, package_name).exists():
             return True
-        return any((module_path / visibility / package_name / kind / "detail").is_dir()
-                   for visibility in ["Public", "Private"] for kind in ["msg", "srv"])
+        return any(self._is_rosidl_output(f)
+                   for visibility in ["Public", "Private"] for kind in ["msg", "srv"]
+                   for f in (module_path / visibility / package_name / kind / "detail").rglob("*"))
+
+    @staticmethod
+    def _is_rosidl_output(path: Path) -> bool:
+        """Whether rosidl generated the file, going by the comment it starts each one with. A detail/
+        directory alone doesn't tell: hand-written C++ libraries commonly have one too."""
+        if not path.is_file():
+            return False
+        with open(path, 'rb') as f:
+            return b"// generated from rosidl_" in f.read(512)
 
     def remove_generated_package(self, module_path: Path, package_name: str):
         """Remove every file generated for the package, keeping the module's own files"""
@@ -669,9 +679,10 @@ class ROSIDLGenerator:
         if not directory.exists():
             return
 
-        for dirpath, dirnames, filenames in os.walk(directory, topdown=False):
+        for dirpath, _, _ in os.walk(directory, topdown=False):
             path = Path(dirpath)
-            if not filenames and not dirnames and path != directory:
+            # Look at the directory now: os.walk listed it before its subdirectories were removed
+            if path != directory and not any(path.iterdir()):
                 path.rmdir()
 
     def generate_force_export_file(self, module_path: Path, package_name: str) -> Optional[Path]:
