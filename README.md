@@ -201,7 +201,7 @@ FMyResponseType UMyClass::MyServiceHandler(const FMyRequestType&)
 ### Custom Message & Service Types
 ROS supports custom message and service types defined via their [IDL](https://design.ros2.org/articles/idl_interface_definition.html). To use custom message and service types in `TempoROS`, you should define them in a special folder, `msg` or `srv` in your module's `Public` or `Private` folders.
 
-Then, `TempoROS` will generate the corresponding C++ code for your types automatically in a pre-build step and store the generated code in a new folder, still under `Public` or `Private`. By default the generated folder's name, which is also the name of the ROS package containing your custom messages and services, is your module's name but `snake_cased`. You can override this name to give your package a custom name by adding a `ros_info.json` file at the same level as your module's `Build.cs` file, with these contents:
+Then, `TempoROS` will generate the corresponding C++ code for your types automatically in a pre-build step and store the generated code in a new folder, still under `Public` or `Private`. By default the generated folder's name, which is also the name of the ROS package containing your custom messages and services, is your module's name but `snake_cased`. The generated code goes in that folder's `msg` and `srv` subfolders, which are reserved for it: any file you add to them, other than a `.msg` or `.srv` file, is deleted on the next build. The rest of the folder is yours to use. You can override this name to give your package a custom name by adding a `ros_info.json` file at the same level as your module's `Build.cs` file, with these contents:
 
 ```
 {
