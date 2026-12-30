@@ -143,10 +143,11 @@ class ROSIDLGenerator:
 
     @staticmethod
     def _include_order_normalized(path: Path) -> List[bytes]:
-        """The file's lines, with each run of consecutive #include lines sorted"""
+        """The file's lines, with each run of consecutive #include lines sorted. Line endings are
+        kept distinct (splitlines would treat them all alike), so a change to them still counts."""
         normalized = []
         include_run = []
-        for line in path.read_bytes().splitlines():
+        for line in path.read_bytes().split(b"\n"):
             if line.lstrip().startswith(b"#include"):
                 include_run.append(line)
                 continue
