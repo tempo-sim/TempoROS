@@ -70,26 +70,15 @@ class ROSIDLGenerator:
         else:
             raise RuntimeError(f"Unrecognized platform: {system}")
 
-    def get_unreal_python(self) -> Path:
-        """Get the path to Unreal's Python executable"""
-        system = platform.system()
-        if system == "Windows":
-            return self.engine_dir / "Binaries/ThirdParty/Python3/Win64/python.exe"
-        elif system == "Darwin":
-            return self.engine_dir / "Binaries/ThirdParty/Python3/Mac/bin/python3"
-        elif system == "Linux":
-            return self.engine_dir / "Binaries/ThirdParty/Python3/Linux/bin/python3"
-        else:
-            raise RuntimeError(f"Unsupported platform: {system}")
-
     def setup_environment(self):
         """Set up PYTHONPATH and AMENT_PREFIX_PATH for rosidl"""
         # Use Unreal's Python directly - required packages are bundled in rclcpp's site-packages
-        self.python_executable = self.get_unreal_python()
+        self.python_executable = Path(sys.executable)  # This script runs in Unreal's Python
 
-        # Set up PYTHONPATH to include rclcpp's site-packages (contains pyyaml, empy, lark, netifaces)
+        # Set up PYTHONPATH to include rclcpp's site-packages (contains pyyaml, empy, lark)
         # Prepend to any existing PYTHONPATH
-        site_packages = str(self.rclcpp_dir / "Libraries" / self.platform_folder / "python3.11/site-packages")
+        python_version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+        site_packages = str(self.rclcpp_dir / "Libraries" / self.platform_folder / python_version / "site-packages")
         existing_pythonpath = os.environ.get("PYTHONPATH", "")
         if existing_pythonpath:
             os.environ["PYTHONPATH"] = site_packages + os.pathsep + existing_pythonpath
