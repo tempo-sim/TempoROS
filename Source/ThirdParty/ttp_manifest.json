@@ -1,4 +1,13 @@
 {
+  "5.9": {
+    "artifact": "rclcpp",
+    "release": {
+      "Mac": "v0.22"
+    },
+    "md5_hashes": {
+      "Mac": "9b5347d4e6c31d513df7ab541c6411b8"
+    }
+  },
   "5.8": {
     "artifact": "rclcpp",
     "release": {

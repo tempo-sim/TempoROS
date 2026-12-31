@@ -86,13 +86,19 @@ export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 
 RCLCPP_DIR="$TEMPOROS_ROOT/Source/ThirdParty/rclcpp"
 
+# rclcpp's Python packages are in a folder named for the Python they were built with, which is that of
+# the Unreal version they are for (3.13 for UE 5.9, 3.11 before).
+FIND_SITE_PACKAGES() {
+  find "$RCLCPP_DIR/Libraries/$1" -mindepth 2 -maxdepth 2 -type d -path "*/python3.*/site-packages" -print -quit
+}
+
 if [[ "$OSTYPE" = "msys"* || "$OSTYPE" = "cygwin"* ]]; then
   SET_OR_APPEND_ENV "AMENT_PREFIX_PATH" "$RCLCPP_DIR/Binaries/Windows"
-  SET_OR_APPEND_ENV "PYTHONPATH" "$RCLCPP_DIR/Libraries/Windows/python3.11/site-packages"
+  SET_OR_APPEND_ENV "PYTHONPATH" "$(FIND_SITE_PACKAGES Windows)"
   SET_OR_APPEND_ENV "PATH" "$RCLCPP_DIR/Binaries/Windows"
 elif [[ "$OSTYPE" = "darwin"* ]]; then
   SET_OR_APPEND_ENV "AMENT_PREFIX_PATH" "$RCLCPP_DIR/Libraries/Mac"
-  SET_OR_APPEND_ENV "PYTHONPATH" "$RCLCPP_DIR/Libraries/Mac/python3.11/site-packages"
+  SET_OR_APPEND_ENV "PYTHONPATH" "$(FIND_SITE_PACKAGES Mac)"
   SET_OR_APPEND_ENV "DYLD_LIBRARY_PATH" "$RCLCPP_DIR/Libraries/Mac"
   SET_OR_APPEND_ENV "PATH" "$RCLCPP_DIR/Binaries/Mac"
   # On Mac ros2 is a Python program, with a shebang reflecting the build machine's environment.
@@ -101,7 +107,7 @@ elif [[ "$OSTYPE" = "darwin"* ]]; then
   ACTIVATE_PYTHON_VENV
 elif [[ "$OSTYPE" = "linux-gnu"* ]]; then
   SET_OR_APPEND_ENV "AMENT_PREFIX_PATH" "$RCLCPP_DIR/Libraries/Linux"
-  SET_OR_APPEND_ENV "PYTHONPATH" "$RCLCPP_DIR/Libraries/Linux/python3.11/site-packages"
+  SET_OR_APPEND_ENV "PYTHONPATH" "$(FIND_SITE_PACKAGES Linux)"
   SET_OR_APPEND_ENV "LD_LIBRARY_PATH" "$RCLCPP_DIR/Libraries/Linux"
   SET_OR_APPEND_ENV "PATH" "$RCLCPP_DIR/Binaries/Linux"
   # On Linux ros2 is a Python program, with a shebang reflecting the build machine's environment.
