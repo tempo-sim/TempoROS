@@ -207,6 +207,21 @@ void FTempoROSModule::InitROS()
 	}
 #endif
 
+#if PLATFORM_MAC
+	// By default CycloneDDS wakes a receive thread at shutdown by sending a UDP packet to itself, then joins
+	// it. Where that packet doesn't arrive (something on the machine blocks it), the join never returns and
+	// Unreal hangs at exit, destroying the last node. With a single receive thread CycloneDDS signals it
+	// through a local pipe instead. CYCLONEDDS_URI is a comma-separated list in which later entries win, so
+	// this goes first, and whatever the user has set there still applies.
+	const FString SingleReceiveThread = TEXT("<CycloneDDS><Domain id=\"any\"><Internal><MultipleReceiveThreads>false</MultipleReceiveThreads></Internal></Domain></CycloneDDS>");
+	const FString UserCycloneDDS_URI = FPlatformMisc::GetEnvironmentVariable(TEXT("CYCLONEDDS_URI"));
+	// ROS can be initialized more than once in a process.
+	if (!UserCycloneDDS_URI.StartsWith(SingleReceiveThread))
+	{
+		SetEnvironmentVar(TEXT("CYCLONEDDS_URI"), UserCycloneDDS_URI.IsEmpty() ? *SingleReceiveThread : *(SingleReceiveThread + TEXT(",") + UserCycloneDDS_URI));
+	}
+#endif
+
 	// ROS_DOMAIN_ID
 	SetEnvironmentVar(TEXT("ROS_DOMAIN_ID"), *FString::FromInt(TempoROSSettings->GetROSDomainID()));
 
